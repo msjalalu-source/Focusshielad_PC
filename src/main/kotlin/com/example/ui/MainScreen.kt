@@ -21,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ManualAppBlockScreen
+import com.example.ui.screens.NewInstallAppBlockScreen
 import com.example.ui.theme.BgDark
 import com.example.ui.theme.TextPrimary
 
@@ -43,6 +45,8 @@ fun MainScreen(viewModel: MainViewModel) {
             ) { screen ->
                 when (screen) {
                     ScreenDestination.TABS -> HomeScreen(uiState = uiState, viewModel = viewModel)
+                    ScreenDestination.MANUAL_APP_BLOCK -> ManualAppBlockScreen(uiState = uiState, viewModel = viewModel)
+                    ScreenDestination.NEW_INSTALL_APP_BLOCK -> NewInstallAppBlockScreen(uiState = uiState, viewModel = viewModel)
                     else -> ComingSoon(screen.name) { viewModel.navigateBack() }
                 }
             }
