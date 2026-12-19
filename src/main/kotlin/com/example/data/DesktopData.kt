@@ -294,6 +294,7 @@ class AppRepository private constructor() {
 
     companion object {
         @Volatile private var instance: AppRepository? = null
+        fun getInstance(context: Any?): AppRepository = getInstance()
         fun getInstance(): AppRepository =
             instance ?: synchronized(this) { instance ?: AppRepository().also { instance = it } }
 
