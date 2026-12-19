@@ -292,6 +292,15 @@ class AppRepository private constructor() {
         }
     }
 
+    suspend fun shiftPendingRequests(deltaMs: Long) {
+        if (deltaMs <= 0) return
+        update { s ->
+            s.copy(requests = s.requests.map {
+                if (it.status == "PENDING") it.copy(unlockAtTime = it.unlockAtTime + deltaMs) else it
+            })
+        }
+    }
+
     companion object {
         @Volatile private var instance: AppRepository? = null
         fun getInstance(context: Any?): AppRepository = getInstance()
