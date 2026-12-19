@@ -32,6 +32,8 @@ compose.desktop {
             windows {
                 menu = true
                 shortcut = true
+                perUserInstall = true
+                upgradeUuid = "b4c9d1e2-7a35-4f68-9c21-5e8a0d3f6b17"
             }
         }
     }

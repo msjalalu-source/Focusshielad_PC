@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ManualAppBlockScreen
 import com.example.ui.screens.NewInstallAppBlockScreen
+import com.example.ui.screens.RememberProtectionScreen
 import com.example.ui.theme.BgDark
 import com.example.ui.theme.TextPrimary
 
@@ -47,6 +48,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     ScreenDestination.TABS -> HomeScreen(uiState = uiState, viewModel = viewModel)
                     ScreenDestination.MANUAL_APP_BLOCK -> ManualAppBlockScreen(uiState = uiState, viewModel = viewModel)
                     ScreenDestination.NEW_INSTALL_APP_BLOCK -> NewInstallAppBlockScreen(uiState = uiState, viewModel = viewModel)
+                    ScreenDestination.REMEMBER_PROTECTION -> RememberProtectionScreen(uiState = uiState, viewModel = viewModel)
                     else -> ComingSoon(screen.name) { viewModel.navigateBack() }
                 }
             }

@@ -72,17 +72,27 @@ class AppRepository private constructor() {
         dir.mkdirs()
         File(dir, "state.json")
     }
+    private val backupFile: File = run {
+        val base = System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home")
+        val dir = File(base, "FocusShield")
+        dir.mkdirs()
+        File(dir, "state.bak")
+    }
     private val mutex = Mutex()
     private val state = MutableStateFlow(load())
 
+    private fun readStore(f: File): StoreData? = try {
+        if (f.exists()) json.decodeFromString(StoreData.serializer(), f.readText()) else null
+    } catch (_: Exception) {
+        null
+    }
+
     private fun load(): StoreData {
-        if (!file.exists()) return StoreData()
-        return try {
-            json.decodeFromString(StoreData.serializer(), file.readText())
-        } catch (_: Exception) {
+        readStore(file)?.let { return it }
+        if (file.exists()) {
             try { file.copyTo(File(file.path + ".corrupt"), overwrite = true) } catch (_: Exception) {}
-            StoreData()
         }
+        return readStore(backupFile) ?: StoreData()
     }
 
     private fun persist(data: StoreData) {
@@ -93,6 +103,7 @@ class AppRepository private constructor() {
         } catch (_: Exception) {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
+        try { file.copyTo(backupFile, overwrite = true) } catch (_: Exception) {}
     }
 
     private suspend fun update(block: (StoreData) -> StoreData) {
@@ -298,6 +309,12 @@ class AppRepository private constructor() {
             s.copy(requests = s.requests.map {
                 if (it.status == "PENDING") it.copy(unlockAtTime = it.unlockAtTime + deltaMs) else it
             })
+        }
+    }
+
+    fun ensureStateFile() {
+        if (!file.exists()) {
+            try { persist(state.value) } catch (_: Exception) {}
         }
     }
 

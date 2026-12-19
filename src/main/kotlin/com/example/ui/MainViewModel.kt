@@ -267,6 +267,20 @@ class MainViewModel {
         viewModelScope.launch { repository.setAppLocked(packageName, locked) }
     }
 
+    fun toggleRememberTarget(id: String, currentlyEnabled: Boolean) {
+        viewModelScope.launch {
+            val existing = uiState.value.unlockRequests.find {
+                it.targetType == "REMEMBER_TARGET_DISABLE" && it.targetKey == id
+            }
+            if (currentlyEnabled) {
+                if (existing == null) repository.createUnlockRequest("REMEMBER_TARGET_DISABLE", id)
+            } else {
+                if (existing != null) repository.deleteUnlockRequest(existing.id)
+                repository.setSetting("${AppRepository.KEY_REMEMBER_TARGET_ENABLED_PREFIX}$id", "true")
+            }
+        }
+    }
+
     fun requestUnblockApp(packageName: String) {
         viewModelScope.launch { repository.requestUnblockApp(packageName) }
     }

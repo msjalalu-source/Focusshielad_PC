@@ -6,6 +6,129 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
+
+internal object Sys {
+    fun run(vararg args: String): Int = try {
+        ProcessBuilder(*args)
+            .redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .start()
+            .waitFor()
+    } catch (_: Exception) {
+        -1
+    }
+
+    fun cmd(line: String): Int = run("cmd.exe", "/c", line)
+}
+
+object RememberTargets {
+    data class Target(
+        val id: String,
+        val title: String,
+        val description: String,
+        val regKey: String,
+        val valueName: String,
+        val data: Int = 1
+    )
+
+    private const val SYSTEM_POLICY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"
+    private const val EXPLORER_POLICY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"
+    private const val CMD_POLICY = "HKCU\\Software\\Policies\\Microsoft\\Windows\\System"
+
+    val all = listOf(
+        Target("task_manager", "Task Manager", "Stops Task Manager from opening, so Focus Shield cannot be ended from there", SYSTEM_POLICY, "DisableTaskMgr"),
+        Target("registry_editor", "Registry Editor", "Blocks Registry Editor, which can be used to remove protections", SYSTEM_POLICY, "DisableRegistryTools"),
+        Target("control_panel", "Settings and Control Panel", "Blocks Windows Settings and Control Panel (Apps list and uninstall)", EXPLORER_POLICY, "NoControlPanel"),
+        Target("command_prompt", "Command Prompt", "Blocks Command Prompt (PowerShell is not blocked)", CMD_POLICY, "DisableCMD", 2),
+        Target("run_dialog", "Run Dialog (Win+R)", "Blocks the Run box used to open tools quickly", EXPLORER_POLICY, "NoRun")
+    )
+
+    fun apply(t: Target) {
+        Sys.run("reg", "add", t.regKey, "/v", t.valueName, "/t", "REG_DWORD", "/d", t.data.toString(), "/f")
+    }
+
+    fun remove(t: Target) {
+        Sys.run("reg", "delete", t.regKey, "/v", t.valueName, "/f")
+    }
+}
+
+object Hardening {
+    private const val UNINSTALL_ROOT = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    private const val RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+    fun exe(): String? {
+        val c = ProcessHandle.current().info().command().orElse(null) ?: return null
+        return if (c.lowercase().endsWith("focusshield.exe")) c else null
+    }
+
+    private fun user(): String = System.getProperty("user.name") ?: ""
+
+    private fun findOwnUninstallKey(): String? {
+        return try {
+            val p = ProcessBuilder("reg", "query", UNINSTALL_ROOT, "/s", "/v", "DisplayName")
+                .redirectErrorStream(true).start()
+            var currentKey: String? = null
+            var found: String? = null
+            p.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (line.startsWith("HKEY_")) {
+                        currentKey = line.trim()
+                    } else {
+                        val t = line.trim()
+                        if (t.startsWith("DisplayName") && t.contains("REG_SZ")) {
+                            val name = t.substringAfter("REG_SZ").trim()
+                            if (name.equals("FocusShield", ignoreCase = true) || name.equals("Focus Shield", ignoreCase = true)) {
+                                found = currentKey
+                            }
+                        }
+                    }
+                }
+            }
+            p.waitFor()
+            found
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun ensureAutoStart() {
+        val e = exe() ?: return
+        Sys.cmd("reg add \"$RUN_KEY\" /v FocusShield /t REG_SZ /d \"\\\"$e\\\" --tray\" /f")
+    }
+
+    fun applyUninstallProtection(full: Boolean) {
+        val e = exe() ?: return
+        val key = findOwnUninstallKey()
+        if (key != null) {
+            Sys.run("reg", "add", key, "/v", "NoRemove", "/t", "REG_DWORD", "/d", "1", "/f")
+            Sys.run("reg", "add", key, "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f")
+            Sys.run("reg", "add", key, "/v", "SystemComponent", "/t", "REG_DWORD", "/d", "1", "/f")
+        }
+        Sys.cmd("schtasks /create /tn FocusShieldGuard /tr \"\\\"$e\\\" --tray\" /sc minute /mo 1 /f")
+        if (full) {
+            val dir = File(e).parentFile?.path
+            if (dir != null) {
+                Sys.run("icacls", dir, "/deny", "${user()}:(DE,DC)", "/T", "/C", "/Q")
+            }
+        }
+    }
+
+    fun removeUninstallProtection() {
+        val e = exe() ?: return
+        val dir = File(e).parentFile?.path
+        if (dir != null) {
+            Sys.run("icacls", dir, "/remove:d", user(), "/T", "/C", "/Q")
+        }
+        val key = findOwnUninstallKey()
+        if (key != null) {
+            Sys.run("reg", "delete", key, "/v", "NoRemove", "/f")
+            Sys.run("reg", "delete", key, "/v", "NoModify", "/f")
+            Sys.run("reg", "delete", key, "/v", "SystemComponent", "/f")
+        }
+        Sys.cmd("schtasks /delete /tn FocusShieldGuard /f")
+    }
+}
 
 object ProgramPaths {
 
@@ -82,11 +205,12 @@ class Enforcer(private val repo: AppRepository, private val scope: CoroutineScop
 
     fun start() {
         scope.launch(Dispatchers.IO) {
-            ensureAutoStart()
+            Hardening.ensureAutoStart()
             var paths = ProgramPaths.scan()
             var lastWall = System.currentTimeMillis()
             var lastMono = System.nanoTime() / 1_000_000
             var lastScan = lastMono
+            var lastProtect = 0L
             while (isActive) {
                 try {
                     val wall = System.currentTimeMillis()
@@ -104,6 +228,13 @@ class Enforcer(private val repo: AppRepository, private val scope: CoroutineScop
                     }
 
                     repo.checkAndProcessUnlockRequests()
+                    repo.ensureStateFile()
+
+                    if (mono - lastProtect >= 20_000L) {
+                        lastProtect = mono
+                        syncProtections()
+                    }
+
                     val locked = repo.getAllAppsList().filter { it.isAppLocked }
                     if (locked.isNotEmpty() && paths.isNotEmpty()) {
                         killLocked(locked.map { it.packageName }, paths)
@@ -113,6 +244,23 @@ class Enforcer(private val repo: AppRepository, private val scope: CoroutineScop
                 }
                 delay(1500)
             }
+        }
+    }
+
+    private suspend fun syncProtections() {
+        for (t in RememberTargets.all) {
+            val s = repo.getSettingDirect("${AppRepository.KEY_REMEMBER_TARGET_ENABLED_PREFIX}${t.id}")
+            if (s == "true") RememberTargets.apply(t)
+            else if (s == "false") RememberTargets.remove(t)
+        }
+        val wanted = repo.getSettingDirect(AppRepository.KEY_UNINSTALL_PROTECTION) == "true"
+        val applied = repo.getSettingDirect("up_applied") == "true"
+        if (wanted) {
+            Hardening.applyUninstallProtection(full = !applied)
+            if (!applied) repo.setSetting("up_applied", "true")
+        } else if (applied) {
+            Hardening.removeUninstallProtection()
+            repo.setSetting("up_applied", "false")
         }
     }
 
@@ -132,18 +280,6 @@ class Enforcer(private val repo: AppRepository, private val scope: CoroutineScop
                 } catch (_: Exception) {
                 }
             }
-        }
-    }
-
-    private fun ensureAutoStart() {
-        try {
-            val exe = ProcessHandle.current().info().command().orElse(null) ?: return
-            if (!exe.lowercase().endsWith("focusshield.exe")) return
-            ProcessBuilder(
-                "reg", "add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                "/v", "FocusShield", "/t", "REG_SZ", "/d", "\"$exe\"", "/f"
-            ).redirectErrorStream(true).start().waitFor()
-        } catch (_: Exception) {
         }
     }
 }
